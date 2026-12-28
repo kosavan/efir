@@ -69,11 +69,11 @@ def card(n, name, episode, message):
     p += [txt(640, 406, clean(name, 37), 44 if len(name)<27 else 36, PAPER, 8, True, True),
           txt(640, 477, episode, 31, MINT, 8, bold=True),
           txt(640, 615, message, 24, GOLD, 8, bold=True, gap=1),
-          txt(640, 706, '↑ ↓   Канал          ← →   Серия          Tab   Программа          Esc   Выход', 27, PAPER, 8)]
+          txt(640, 706, '↑ ↓   Канал        ← →   Серия        Tab   Программа        P   Режимы        Esc   Выход', 27, PAPER, 8)]
     return '\n'.join(p)
 
 
-def lower(name, label, site, pos, duration, paused, following):
+def lower(name, label, site, pos, duration, paused, following, mode=''):
     label = label.replace('   /   ', ' / ')
     following = following.replace('   /   ', ' / ')
     t = [rect(64, 582, 912, 134, BLACK, 22)]
@@ -83,8 +83,8 @@ def lower(name, label, site, pos, duration, paused, following):
           txt(946, 610, 'ПАУЗА' if paused else site, 20, GOLD, 9, bold=True, gap=1),
           txt(98, 660, clean(label, 24), 25, MINT, bold=True),
           rect(376,663,1,21,'53655F'),
-          txt(398, 662, 'ДАЛЕЕ', 20, GOLD, bold=True, gap=1),
-          txt(480, 661, clean(following, 24), 23, PAPER),
+          txt(398, 662, mode or 'ДАЛЕЕ', 21 if mode else 20, GOLD, bold=True, gap=0 if mode else 1),
+          txt(545 if mode else 480, 661, clean(following, 24), 23, PAPER),
           txt(946, 660, stamp(pos) + ('   /   '+stamp(duration) if duration else ''), 23, PAPER, 9)]
     t += [rect(64, 716, 912, 4, '50605E'), rect(64, 716, max(4, int(912*min(pos/max(duration,1),1))), 4, GOLD)]
     return '\n'.join(t)
@@ -122,7 +122,51 @@ def guide(rows, selected, tuned, groups, current):
         elif second >= 5:
             p += [txt(596,y+47,stamp(second),21,'405A5D' if chosen else MINT,9,bold=True)]
     p += [txt(58, 658, '← →  Раздел       ↑ ↓  Канал       Enter  Смотреть', 25, PAPER, bold=True),
-          txt(58, 706, '0–9  Номер       V  Кинескоп       Z  Масштаб       Tab  Назад', 22, MINT)]
+          txt(58, 706, '0–9  Номер     P  Режимы     V  Кинескоп     Z  Масштаб     Tab  Назад', 22, MINT)]
+    return '\n'.join(p)
+
+
+def modes(names, selected, active, interval, transitions):
+    # The paper band is the cursor. The on-air marker stays put until Enter.
+    icons = (
+        'm 1 5 l 9 5 24 24 28 24 28 19 36 26 28 33 28 28 22 28 7 9 1 9 '
+        'm 1 24 l 7 24 12 18 15 21 9 28 1 28 '
+        'm 18 12 l 23 5 28 5 28 0 36 7 28 14 28 9 25 9 21 15',
+        'm 0 3 l 25 3 25 19 12 19 5 25 5 19 0 19 '
+        'm 28 11 l 35 11 35 27 30 27 30 33 23 27 14 27 14 22 28 22',
+        'm 18 0 l 23 12 36 13 26 22 29 35 18 28 7 35 10 22 0 13 13 12',
+        'm 4 2 l 26 17 4 32 m 29 3 l 34 3 34 31 29 31',
+        'm 6 1 l 30 1 30 33 18 24 6 33',
+    )
+    timed = selected < 3
+    if timed:
+        detail = 'Случайная серия со случайного места'
+        switch = f'←     {interval}     →'
+    elif selected == 3:
+        detail, switch = 'Случайные серии от начала до конца', 'После серии'
+    else:
+        detail, switch = 'Продолжить с закладки, дальше по порядку', 'Вручную'
+    p = [rect(0,0,1280,800,BLACK,146), rect(0,0,680,800,INK,4)]
+    p += logo(62, 52) + [txt(112, 44, 'ЭФИР', 33, PAPER, 7, True, True, gap=2),
+                         txt(620, 51, 'РЕЖИМ ПРОСМОТРА', 22, GOLD, 9, bold=True, gap=2)]
+    for i, name in enumerate(names):
+        y = 114 + 72*i
+        chosen = i == selected
+        if chosen:
+            p += [rect(44,y,581,69,PAPER), rect(44,y,7,69,RED)]
+        else:
+            p += [rect(58,y+70,558,1,'38484C')]
+        p += [path(icons[i], INK if chosen else MINT, 0, 76, y+17),
+              txt(140,y+16,name,31,INK if chosen else PAPER,bold=True)]
+        if active == i:
+            p += [txt(598,y+22,'В ЭФИРЕ',19,'82401D' if chosen else GOLD,9,bold=True,gap=1)]
+    p += [txt(58,494,detail,25,PAPER),
+          txt(58,550,'Смена канала',26,MINT,bold=True),
+          txt(617,550,switch,26,GOLD if timed else PAPER,9,bold=True),
+          txt(58,602,'T   Помехи при переключении',25,MINT,bold=True),
+          txt(617,602,'Вкл' if transitions else 'Выкл',25,PAPER,9,bold=True),
+          rect(58,658,558,1,'38484C'),
+          txt(58,698,'↑ ↓   Выбрать       Enter   Применить       Esc   Назад',25,PAPER,bold=True)]
     return '\n'.join(p)
 
 

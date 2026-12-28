@@ -102,6 +102,8 @@ class Resolver:
                     if not url.startswith(('https://','http://','/')):
                         raise ValueError('Unsupported file')
                     opts, title = {}, ''
-                self.events.put(dict(event='resolved', n=n, url=url, options=opts, title=title))
+                duration = d.get('duration') if site in ('RUTUBE','VK Видео') else None
+                self.events.put(dict(event='resolved', n=n, url=url, options=opts, title=title,
+                                     duration=duration))
             except Exception as exc:
                 self.events.put(dict(event='unavailable', n=n, error=type(exc).__name__))

@@ -1,4 +1,5 @@
 """Offline checks for navigation, bookmarks, stream errors and the catalogue."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,7 +7,9 @@ from unittest.mock import patch
 
 import efir
 import catalogue
+from broadcast import Broadcast, KEYS
 from sources import channels
+from tuning import Tuner, FRAME_BYTES, LOCK, LOSS
 
 
 class PlayerTests(unittest.TestCase):
@@ -16,9 +19,12 @@ class PlayerTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.state = self.root/'bookmark.json'
         self.lib = channels(self.root)
-        for obj in ('subprocess.Popen', 'threading.Thread', 'Resolver'):
+        self.state.write_text('{"mode":"ordered","transitions":false}')
+        for obj in ('subprocess.Popen', 'threading.Thread', 'Resolver','Tuner'):
             p = patch('efir.'+obj)
-            p.start()
+            obj_mock = p.start()
+            if obj == 'Tuner':
+                obj_mock.return_value.active = False
             self.addCleanup(p.stop)
         s = patch('efir.socket.socketpair')
         s.start().return_value = (unittest.mock.Mock(), unittest.mock.Mock())
@@ -30,6 +36,7 @@ class PlayerTests(unittest.TestCase):
         tv.phase = 'loading'
         tv.event({'event':'start-file','playlist_entry_id':index})
         tv.event({'event':'file-loaded'})
+        tv.event({'event':'playback-restart'})
         tv.event({'event':'property-change','name':'time-pos','data':seconds})
         self.assertTrue(tv.loaded)
 
@@ -168,6 +175,171 @@ class PlayerTests(unittest.TestCase):
         self.assertEqual(catalogue.episode('1228765','Сезон 1 серия 7'),(1,7,None))
         self.assertIsNone(catalogue.episode('607603','Спецвыпуски 2 серия'))
         self.assertIsNone(catalogue.episode('1439170','7 сезон 1 серия'))
+
+    def test_default_and_shuffle(self):
+        state = self.root/'fresh.json'
+        t = efir.TV(self.lib, state)
+        self.assertEqual(t.air.mode,'mix')
+        self.assertTrue(t.start_random)
+        self.assertTrue(180 <= t.air.remaining <= 300)
+        self.assertTrue(t.transition)
+        seen = [t.ch]
+        for _ in range(29):
+            t.advance()
+            seen.append(t.ch)
+        self.assertEqual(len(set(seen)),30)
+        t.advance()
+        self.assertNotEqual(t.ch,seen[-1])
+
+    def test_manual_protection(self):
+        t = self.tv
+        self.simulate(seconds=105)
+        t.key('modes')
+        t.key('down')
+        t.key('prev')
+        t.key('enter')
+        self.assertEqual(t.air.mode,'mix')
+        self.assertEqual(t.air.tempo,0)
+        self.simulate(2,450)
+        t.save()
+        self.assertEqual(t.bookmark(0),(0,105))
+        self.assertEqual(len(t.history),1)
+        self.assertEqual(json.loads(self.state.read_text())['mode'],'mix')
+        t.key('modes')
+        t.key('up')
+        t.key('enter')
+        self.assertEqual((t.ch,t.index,t.seek_to),(0,0,105))
+        self.assertTrue(t.air.ordered)
+
+    def test_timing(self):
+        t = self.tv
+        t.air.select('cartoons',1)
+        t.advance()
+        self.simulate(1,100)
+        t.air.remaining = 1.5
+        def prop(name,value):
+            t.event({'event':'property-change','name':name,'data':value})
+        prop('time-pos',100.5)
+        self.assertEqual(t.air.remaining,1)
+        for name in ('pause','paused-for-cache'):
+            prop(name,True)
+            prop('time-pos',101)
+            prop(name,False)
+            prop('time-pos',102)
+        prop('time-pos',500)
+        for k in ('modes','guide'):
+            t.key(k)
+            prop('time-pos',501)
+            t.key('escape')
+            prop('time-pos',502)
+        t.key('hold')
+        prop('time-pos',503)
+        self.assertEqual(t.air.remaining,1)
+        self.assertEqual(t.following(),'До конца серии')
+        ch = t.ch
+        t.key('hold')
+        prop('time-pos',504)
+        prop('time-pos',505)
+        self.assertNotEqual(t.ch,ch)
+        self.assertGreaterEqual(t.ch,15)
+        self.assertFalse(t.loaded)
+
+    def test_random_start_and_restart(self):
+        t = self.tv
+        t.air.select('sitcoms',1)
+        t.advance()
+        def resolve():
+            t.phase='resolve'
+            t.cmd = unittest.mock.Mock()
+            t.event(dict(event='resolved',n=t.serial,title='',options={},duration=1400,url='test'))
+            return t.cmd.call_args_list[0].args[-1]
+        offset = int(resolve()['start'])
+        self.assertGreaterEqual(offset,70)
+        self.assertLessEqual(offset,1400-t.air.remaining-45)
+        t.failure()
+        self.assertEqual(int(resolve()['start']),offset)
+        t.key('restart')
+        self.assertNotIn('start',resolve())
+        self.assertEqual(t.seek_to,0)
+
+    def test_whole_episodes_and_categories(self):
+        extra = dict(name='private',source='local:home',items=[['/private','']])
+        a = Broadcast(self.lib+[extra],{})
+        for mode,expected in [('sitcoms',range(15)),('cartoons',range(15,30)),('mix',range(30))]:
+            a.select(mode,1)
+            self.assertEqual({a.channel() for _ in expected},set(expected))
+        t = self.tv
+        t.air.select('whole',1)
+        t.advance()
+        self.assertFalse(t.start_random)
+        self.simulate()
+        ch=t.ch
+        self.assertFalse(t.air.tick(13,False))
+        t.event({'event':'end-file','reason':'eof','playlist_entry_id':1})
+        self.assertNotEqual(t.ch,ch)
+        self.assertEqual(t.seek_to,0)
+        self.assertFalse(t.history)
+
+    def test_back_after_eof_and_short_countdown(self):
+        t = self.tv
+        t.air.select('mix',1)
+        t.advance()
+        self.simulate(seconds=80)
+        previous = (t.ch,t.index)
+        t.event({'event':'property-change','name':'duration','data':92})
+        self.assertEqual(t.following(),'Смена через 00:12')
+        t.key('hold')
+        t.event({'event':'property-change','name':'time-pos','data':92})
+        t.event({'event':'end-file','reason':'eof','playlist_entry_id':1})
+        self.assertNotEqual(t.ch,previous[0])
+        self.simulate(2)
+        t.key('back')
+        self.assertEqual((t.ch,t.index),previous)
+        self.assertEqual(t.seek_to,0)
+
+    def test_menu_cancel_and_transition(self):
+        t = self.tv
+        t.key('modes')
+        t.key('down')
+        t.key('next')
+        t.key('transitions')
+        t.key('escape')
+        self.assertTrue(t.running)
+        self.assertTrue(t.air.ordered)
+        self.assertEqual(t.air.tempo,1)
+        self.assertTrue(t.transition)
+        self.assertTrue(json.loads(self.state.read_text())['transitions'])
+        self.simulate()
+        t.key('up')
+        self.assertEqual(t.tuner.start.call_count,2)
+
+
+class TunerTests(unittest.TestCase):
+    def test_interrupted_transition_and_cleanup(self):
+        calls = []
+        tuner = Tuner(lambda *args: calls.append(args))
+        self.addCleanup(tuner.close)
+        tuner.resize(1440,900)
+        tuner.start(0)
+        path = Path(calls[0][4])
+        self.assertEqual(path.stat().st_size,FRAME_BYTES*(len(LOSS)+len(LOCK)))
+        self.assertEqual(calls[0][-2:],(1440,900))
+        tuner.tick(.15)
+        self.assertGreater(calls[-1][5],0)
+        tuner.start(.16,entering=True)
+        self.assertEqual(calls[-1][5],len(LOSS)*FRAME_BYTES)
+        tuner.tick(.35)
+        self.assertFalse(tuner.active)
+        self.assertEqual(calls[-1][0],'overlay-remove')
+        tuner.close()
+        self.assertFalse(path.exists())
+
+    def test_no_temporary_storage(self):
+        with patch('tuning.tempfile.TemporaryDirectory',side_effect=OSError):
+            tuner = Tuner(self.fail)
+            tuner.start(0)
+            self.assertFalse(tuner.active)
+            tuner.close()
 
 
 if __name__ == '__main__':

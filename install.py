@@ -16,7 +16,8 @@ SHARE = HOME / '.local/share'
 APP = SHARE / 'efir'
 PIN = '2026.12.12'
 SHA = '76b13e5485f34841bf10807be1103bb9d8e0551c0aef9aedbfd0e8eb69d9d974'
-FILES = ('catalogue.py','channels.json','efir.py','input.conf','screen.py','sources.py','efir.svg','README.md')
+FILES = ('broadcast.py','catalogue.py','channels.json','efir.py','input.conf','screen.py',
+         'sources.py','tuning.py','efir.svg','README.md')
 
 
 def wheel():

@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.tmp
+.env
+.venv/
+vendor/
+bookmarks.json
+*.log
+*.whl
+*.zip
+.DS_Store
+.vscode/
+.idea/
